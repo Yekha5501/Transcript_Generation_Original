@@ -8,6 +8,7 @@ use PhpOffice\PhpWord\TemplateProcessor;
 use PhpOffice\PhpSpreadsheet\IOFactory;
 use PhpOffice\PhpSpreadsheet\Spreadsheet;
 use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
+use PhpOffice\PhpSpreadsheet\Cell\Coordinate;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Session;
 use Illuminate\Support\Facades\Log;
@@ -16,13 +17,11 @@ use Illuminate\Support\Facades\File;
 class TranscriptController extends Controller
 {
 
-     public function index()
+    public function index()
     {
         $templates = $this->getAvailableTemplates();
         return view('welcome', compact('templates'));
     }
-
-
 
     /**
      * Get all available template files from storage/app/templates
@@ -63,11 +62,6 @@ class TranscriptController extends Controller
     }
 
     /**
-     * Show the transcript generator view
-     */
-   
-
-    /**
      * Get available templates API endpoint (for AJAX)
      */
     public function getTemplates()
@@ -80,6 +74,10 @@ class TranscriptController extends Controller
      */
     public function generate(Request $request, $regNumber)
     {
+        // INCREASE TIME AND MEMORY LIMITS
+        set_time_limit(120); 
+        ini_set('memory_limit', '512M');
+
         try {
             // Get template type and specific template file from request
             $templateType = $request->get('template', 'word');
@@ -236,7 +234,7 @@ class TranscriptController extends Controller
     }
     
     /**
-     * Generate Excel transcript using the template file
+     * Generate Excel transcript using the template file (OPTIMIZED FOR SPEED)
      */
     private function generateExcelTranscript($templateData, $studentName, $templateFile)
     {
@@ -250,12 +248,31 @@ class TranscriptController extends Controller
         $spreadsheet = IOFactory::load($templatePath);
         $sheet = $spreadsheet->getActiveSheet();
         
-        // Replace placeholders
-        foreach ($templateData as $placeholder => $value) {
-            $this->replaceExcelPlaceholderRecursive($sheet, $placeholder, $value);
+        // Get dimensions ONCE
+        $highestRow = $sheet->getHighestRow();
+        $highestColumn = $sheet->getHighestColumn();
+        $highestColumnIndex = Coordinate::columnIndexFromString($highestColumn);
+
+        // Loop through the sheet ONLY ONCE
+        for ($row = 1; $row <= $highestRow; $row++) {
+            for ($col = 1; $col <= $highestColumnIndex; $col++) {
+                $columnLetter = Coordinate::stringFromColumnIndex($col);
+                $cell = $sheet->getCell($columnLetter . $row);
+                $cellValue = $cell->getValue();
+                
+                // Check if the cell contains a placeholder
+                if (is_string($cellValue) && strpos($cellValue, '${') !== false) {
+                    // Replace ALL placeholders in this cell at once
+                    foreach ($templateData as $placeholder => $value) {
+                        $search = '${' . $placeholder . '}';
+                        if (strpos($cellValue, $search) !== false) {
+                            $cellValue = str_replace($search, $value, $cellValue);
+                        }
+                    }
+                    $cell->setValue($cellValue);
+                }
+            }
         }
-        
-        $this->replaceExcelPlaceholderDirect($sheet, $templateData);
         
         // Sanitize filename
         $sanitizedName = $this->sanitizeFilename($studentName);
@@ -268,78 +285,17 @@ class TranscriptController extends Controller
         }
         
         $writer = new Xlsx($spreadsheet);
+        
+        // Disable pre-calculation to speed up saving
+        $writer->setPreCalculateFormulas(false); 
+        
         $writer->save($filePath);
         
+        // IMPORTANT: Free up memory immediately
+        $spreadsheet->disconnectWorksheets();
+        unset($spreadsheet);
+        
         return $filePath;
-    }
-    
-    /**
-     * Replace placeholders in Excel sheet recursively
-     */
-    private function replaceExcelPlaceholderRecursive($sheet, $placeholder, $value)
-    {
-        $search = '${' . $placeholder . '}';
-        
-        $highestRow = $sheet->getHighestRow();
-        $highestColumn = $sheet->getHighestColumn();
-        
-        for ($row = 1; $row <= $highestRow; $row++) {
-            for ($col = 'A'; $col <= $highestColumn; $col++) {
-                $cell = $sheet->getCell($col . $row);
-                $cellValue = $cell->getValue();
-                
-                if (is_string($cellValue) && strpos($cellValue, $search) !== false) {
-                    $newValue = str_replace($search, $value, $cellValue);
-                    $cell->setValue($newValue);
-                }
-            }
-        }
-    }
-    
-    /**
-     * Direct replacement for specific cells
-     */
-    private function replaceExcelPlaceholderDirect($sheet, $templateData)
-    {
-        foreach ($templateData as $placeholder => $value) {
-            $search = '${' . $placeholder . '}';
-            
-            $highestRow = $sheet->getHighestRow();
-            $highestColumn = $sheet->getHighestColumn();
-            
-            for ($row = 1; $row <= $highestRow; $row++) {
-                for ($col = 'A'; $col <= $highestColumn; $col++) {
-                    $cell = $sheet->getCell($col . $row);
-                    $cellValue = $cell->getValue();
-                    
-                    if (is_string($cellValue) && $cellValue === $search) {
-                        $cell->setValue($value);
-                    } elseif (is_string($cellValue) && strpos($cellValue, $search) !== false) {
-                        $newValue = str_replace($search, $value, $cellValue);
-                        $cell->setValue($newValue);
-                    }
-                }
-            }
-        }
-    }
-    
-    /**
-     * Find row number containing specific text
-     */
-    private function findRowWithText($sheet, $searchText)
-    {
-        $highestRow = $sheet->getHighestRow();
-        $highestColumn = $sheet->getHighestColumn();
-        
-        for ($row = 1; $row <= $highestRow; $row++) {
-            for ($col = 'A'; $col <= $highestColumn; $col++) {
-                $cellValue = $sheet->getCell($col . $row)->getValue();
-                if (is_string($cellValue) && stripos($cellValue, $searchText) !== false) {
-                    return $row;
-                }
-            }
-        }
-        return 0;
     }
     
     /**
@@ -595,6 +551,10 @@ class TranscriptController extends Controller
      */
     public function downloadBatchTranscript($queueId, $studentId, Request $request)
     {
+        // INCREASE TIME AND MEMORY LIMITS
+        set_time_limit(120); 
+        ini_set('memory_limit', '512M');
+
         $queue = Session::get("transcript_queue_{$queueId}");
         
         if (!$queue) {
@@ -702,7 +662,12 @@ class TranscriptController extends Controller
             
         } catch (\Exception $e) {
             Log::error("Batch download failed for {$regNumber}: " . $e->getMessage());
-            return response()->json(['error' => $e->getMessage()], 500);
+            
+            // Return JSON if the request expects JSON (AJAX), otherwise redirect back with error
+            if ($request->expectsJson()) {
+                return response()->json(['error' => 'Failed to generate transcript: ' . $e->getMessage()], 500);
+            }
+            return back()->with('error', 'Failed to generate transcript: ' . $e->getMessage());
         }
     }
     
